@@ -11,7 +11,7 @@ test('runCli applies YAML manifest and prints summary', async () => {
   const exitCode = await runCli(
     ['apply', '--scope-id', 'scope-123', '--file', 'manifest.yaml', '--dry-run', '--idempotency-key', 'idem-cli'],
     {
-      env: { RBAC_API_URL: 'https://api.example.com', RBAC_API_KEY: 'sk_test' },
+      env: { ACCESS_CONTROL_API_URL: 'https://api.example.com', ACCESS_CONTROL_API_KEY: 'sk_test' },
       readFile: async () =>
         [
           'apiVersion: access-control.barksoft/v1alpha1',

@@ -22,7 +22,7 @@ test('WardenAuthClient initializes with config (apiUrl, apiKey)', () => {
   assert.ok(client instanceof WardenAuthClient)
 })
 
-test('all 16 resource properties are instantiated', () => {
+test('all 19 resource properties are instantiated', () => {
   const client = new WardenAuthClient({
     apiUrl: 'https://api.wardenauthz.test',
     apiKey: 'sk_test_abc123',
@@ -37,6 +37,9 @@ test('all 16 resource properties are instantiated', () => {
     'webhooks',
     'access',
     'audit',
+    'auditEvents',
+    'billing',
+    'dashboard',
     'sessionTokens',
     'sodConstraints',
     'teamMembers',
@@ -53,7 +56,7 @@ test('all 16 resource properties are instantiated', () => {
     assert.equal(typeof client[resourceName], 'object', `Resource "${resourceName}" should be an object`)
   }
 
-  assert.equal(expectedResources.length, 16)
+  assert.equal(expectedResources.length, 19)
 })
 
 test('createAbortController returns AbortController', () => {
@@ -83,4 +86,26 @@ test('createAbortController aborts after timeout', async () => {
   await new Promise((resolve) => setTimeout(resolve, 50))
 
   assert.equal(controller.signal.aborted, true)
+})
+
+test('client config with timeoutMs / retries / access overrides builds', () => {
+  const client = new WardenAuthClient({
+    apiUrl: 'https://api.wardenauthz.test',
+    apiKey: 'sk_test_abc123',
+    timeoutMs: 10_000,
+    retries: 2,
+    retryBaseDelayMs: 250,
+    access: { timeoutMs: 2_000, retries: 0 },
+  })
+  assert.ok(client.access)
+  assert.ok(client.auditEvents)
+})
+
+test('client config with getToken and timeoutMs builds', () => {
+  const client = new WardenAuthClient({
+    apiUrl: 'https://api.wardenauthz.test',
+    getToken: async () => 'tok',
+    timeoutMs: 0,
+  })
+  assert.ok(client.billing)
 })

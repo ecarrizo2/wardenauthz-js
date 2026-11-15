@@ -11,7 +11,9 @@ export const PurchasableTierSchema = z.enum(['starter', 'growth', 'business', 's
 export interface SubscriptionSummary {
   tier: BillingTier
   tierName: string
+  /** Included operations per month (`null` = unlimited). */
   monthlyLimit: number | null
+  /** Operations used this month. */
   currentMonthCount: number
   percentUsed: number | null
   notificationEmails: string[]
@@ -81,14 +83,26 @@ export const CreateCustomerPortalSessionResultSchema = z.object({
 export interface OverageStatus {
   tier: BillingTier
   tierName: string
+  /** @deprecated Use `includedOperations`; the billable unit was renamed to operations. */
   includedChecks: number
+  /** @deprecated Use `currentMonthOperations`; the billable unit was renamed to operations. */
   currentMonthChecks: number
+  /** @deprecated Use `overageOperations`; the billable unit was renamed to operations. */
   overageChecks: number
+  /** Operations included in the plan per month. Always filled by the SDK at runtime; optional in the type only so 0.2.x-typed objects still compile. */
+  includedOperations?: number
+  /** Operations used this month. Always filled by the SDK at runtime; optional in the type only so 0.2.x-typed objects still compile. */
+  currentMonthOperations?: number
+  /** Operations above the included amount this month. Always filled by the SDK at runtime; optional in the type only so 0.2.x-typed objects still compile. */
+  overageOperations?: number
+  /** Operation count at which overage pauses next. Always filled by the SDK at runtime; optional in the type only so 0.2.x-typed objects still compile. */
+  nextPauseAtOperations?: number
   overageRatePerMillion: number
   estimatedOverageCharge: number
   isPaused: boolean
   consentCount: number
   nextPauseAtPercent: number
+  /** @deprecated Use `nextPauseAtOperations`; the billable unit was renamed to operations. */
   nextPauseAtChecks: number
   isHardPause: boolean
   billingInterval?: string
@@ -108,6 +122,10 @@ export const OverageStatusSchema = z.object({
   nextPauseAtPercent: z.number(),
   nextPauseAtChecks: z.number(),
   isHardPause: z.boolean(),
+  includedOperations: z.number().optional(),
+  currentMonthOperations: z.number().optional(),
+  overageOperations: z.number().optional(),
+  nextPauseAtOperations: z.number().optional(),
   billingInterval: z.string().optional(),
   stripeStatus: z.string().optional(),
 })
@@ -125,7 +143,10 @@ export interface GrantOverageConsentResult {
   tier: BillingTier
   consentCount: number
   nextPauseAtPercent: number
+  /** @deprecated Use `nextPauseAtOperations`; the billable unit was renamed to operations. */
   nextPauseAtChecks: number
+  /** Operation count at which overage pauses next. Always filled by the SDK at runtime; optional in the type only so 0.2.x-typed objects still compile. */
+  nextPauseAtOperations?: number
 }
 
 export const GrantOverageConsentResultSchema = z.object({
@@ -134,4 +155,5 @@ export const GrantOverageConsentResultSchema = z.object({
   consentCount: z.number(),
   nextPauseAtPercent: z.number(),
   nextPauseAtChecks: z.number(),
+  nextPauseAtOperations: z.number().optional(),
 })

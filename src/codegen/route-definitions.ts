@@ -43,6 +43,11 @@ import {
   AuditVerifyInputSchema,
   AuditLogItemSchema,
   AuditVerifyResultSchema,
+  AuditEventOriginSchema,
+  CustomAuditEventInputSchema,
+  CustomAuditEventBulkInputSchema,
+  AuditIngestAcceptedSchema,
+  AuditIngestBulkAcceptedSchema,
 } from '../types/audit'
 import {
   SubscriptionSummarySchema,
@@ -80,7 +85,7 @@ import {
   IpAllowlistResultSchema,
   UpdateIpAllowlistInputSchema,
 } from '../types/organization'
-import { ImportResultSchema } from '../types/common'
+import { ImportResultSchema, BulkCreateResultSchema } from '../types/common'
 import {
   McpConsentGrantBodySchema,
   McpConsentGrantResultSchema,
@@ -234,7 +239,10 @@ export const routeDefinitions: RouteDefinition[] = [
     summary: 'Bulk create permissions',
     tags: ['Permissions'],
     pathParams: [{ name: 'scopeId', schema: scopeIdParam }],
-    responses: [{ status: 201, description: 'Permissions created' }],
+    // The body is a bare array (1–100 items). TODO: zodToOpenApiSchema reads the zod 4 array element from
+    // `def.type ?? def.element`, which yields the string 'array'; fix it before relying on generated output.
+    requestBody: { schema: z.array(CreatePermissionInputSchema).min(1).max(100) },
+    responses: [{ status: 201, description: 'Permissions created', schema: BulkCreateResultSchema }],
   },
   {
     method: 'get',
@@ -323,7 +331,9 @@ export const routeDefinitions: RouteDefinition[] = [
     summary: 'Bulk create roles',
     tags: ['Roles'],
     pathParams: [{ name: 'scopeId', schema: scopeIdParam }],
-    responses: [{ status: 201, description: 'Roles created' }],
+    // Bare array body (1–100 items); see the TODO on bulkCreatePermissions.
+    requestBody: { schema: z.array(CreateRoleInputSchema).min(1).max(100) },
+    responses: [{ status: 201, description: 'Roles created', schema: BulkCreateResultSchema }],
   },
   {
     method: 'get',
@@ -776,15 +786,55 @@ export const routeDefinitions: RouteDefinition[] = [
   // ── Audit ────────────────────────────────────────────────────────────────────
   {
     method: 'get',
-    path: '/v1/audit/events',
+    path: '/v1/audit',
     operationId: 'listAuditEvents',
     summary: 'List audit events',
     tags: ['Audit'],
     queryParams: [
-      { name: 'limit', schema: z.number().optional(), description: 'Maximum items per page' },
+      { name: 'scopeId', schema: z.string().optional(), description: 'Scope to list' },
+      { name: 'limit', schema: z.number().optional(), description: 'Maximum items per page (1–100, default 100)' },
       { name: 'nextToken', schema: z.string().optional(), description: 'Pagination cursor' },
+      { name: 'actorId', schema: z.string().optional() },
+      { name: 'resourceType', schema: z.string().optional() },
+      { name: 'resourceId', schema: z.string().optional() },
+      { name: 'startDate', schema: z.string().optional() },
+      { name: 'endDate', schema: z.string().optional() },
+      {
+        name: 'eventType',
+        schema: z.string().regex(/^[a-z][a-z0-9_.-]{0,127}$/).optional(),
+        description: 'Exact event type',
+      },
+      {
+        name: 'eventTypePrefix',
+        schema: z.string().regex(/^[a-z][a-z0-9_.-]{0,127}$/).optional(),
+        description: 'Event type prefix, e.g. app. or app.document.',
+      },
+      { name: 'origin', schema: AuditEventOriginSchema.optional(), description: 'system or customer' },
     ],
     responses: [{ status: 200, description: 'Paginated list of audit events', schema: AuditLogItemSchema }],
+  },
+  {
+    method: 'post',
+    path: '/v1/scope/{scopeId}/audit-events',
+    operationId: 'ingestAuditEvent',
+    summary: 'Record one application audit event',
+    description:
+      'Needs audit:write (management key with the audit-writer or platform-admin role). Optional Idempotency-Key header; replays send Idempotent-Replayed: true. Costs 1 operation.',
+    tags: ['Audit'],
+    pathParams: [{ name: 'scopeId', schema: scopeIdParam }],
+    requestBody: { schema: CustomAuditEventInputSchema },
+    responses: [{ status: 202, description: 'Event accepted (queued)', schema: AuditIngestAcceptedSchema }],
+  },
+  {
+    method: 'post',
+    path: '/v1/scope/{scopeId}/audit-events/bulk',
+    operationId: 'ingestAuditEventsBulk',
+    summary: 'Record 1–100 application audit events atomically',
+    description: 'Same auth and idempotency as the single-event route. Costs 1 operation per event.',
+    tags: ['Audit'],
+    pathParams: [{ name: 'scopeId', schema: scopeIdParam }],
+    requestBody: { schema: CustomAuditEventBulkInputSchema },
+    responses: [{ status: 202, description: 'Events accepted (queued)', schema: AuditIngestBulkAcceptedSchema }],
   },
   {
     method: 'get',

@@ -1,20 +1,12 @@
 import { HttpClient } from '../http-client'
-import { AuditLogItem, AuditExportInput, AuditVerifyInput, AuditVerifyResult, PaginatedResult } from '../types'
+import { AuditLogItem, AuditListOptions, AuditExportInput, AuditVerifyInput, AuditVerifyResult, PaginatedResult } from '../types'
 
 export class AuditResource {
   constructor(private readonly client: HttpClient) {}
 
   async list(
     scopeId?: string,
-    options?: {
-      limit?: number
-      nextToken?: string
-      actorId?: string
-      resourceType?: string
-      resourceId?: string
-      startDate?: string
-      endDate?: string
-    }
+    options?: AuditListOptions
   ): Promise<PaginatedResult<AuditLogItem>> {
     const params = new URLSearchParams()
     if (scopeId) params.set('scopeId', scopeId)
@@ -25,11 +17,18 @@ export class AuditResource {
     if (options?.resourceId) params.set('resourceId', options.resourceId)
     if (options?.startDate) params.set('startDate', options.startDate)
     if (options?.endDate) params.set('endDate', options.endDate)
+    if (options?.eventType) params.set('eventType', options.eventType)
+    if (options?.eventTypePrefix) params.set('eventTypePrefix', options.eventTypePrefix)
+    if (options?.origin) params.set('origin', options.origin)
     const query = params.toString()
 
     return this.client.get(`/v1/audit${query ? `?${query}` : ''}`)
   }
 
+  /**
+   * Export audit records as CSV or JSON. CSV rows now end with `origin, actorAsserted, reportedBy, occurredAt`.
+   * The endpoint currently returns 503 while the export service is rebuilt; paged export arrives in a later SDK.
+   */
   async export(input?: AuditExportInput): Promise<string> {
     const params = new URLSearchParams()
     if (input?.scopeId) params.set('scopeId', input.scopeId)

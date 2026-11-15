@@ -11,6 +11,7 @@ info:
     - API_KEY_ROTATION_REF_STALE — The rotation reference has expired
     - APPROVAL_REQUEST_NOT_FOUND — The approval request does not exist
     - APPROVAL_REQUEST_NOT_PENDING — The approval request is no longer pending
+    - AUDIT_INGEST_UNAVAILABLE — The audit queue could not accept every event (some may already be queued); retry with the same Idempotency-Key
     - BILLING_CONFIGURATION_ERROR — The billing/Stripe configuration is invalid
     - CIRCULAR_ROLE_HIERARCHY — Assigning this role to the parent would create a cycle
     - DOMAIN_INVARIANT_VIOLATION — A core business constraint was violated
@@ -18,11 +19,15 @@ info:
     - EXTERNAL_SERVICE_UNAVAILABLE — An upstream dependency (Stripe/Cognito) is unavailable
     - FORBIDDEN — The caller lacks permission to perform this action
     - IDEMPOTENCY_KEY_EXPIRED — The provided idempotency key has expired
+    - IDEMPOTENCY_KEY_IN_USE — A request with this Idempotency-Key is still in progress
+    - IDEMPOTENCY_KEY_REUSED — This Idempotency-Key was already used with a different request body
     - INPUT_VALIDATION_ERROR — One or more fields are invalid (see field property)
     - INSUFFICIENT_PERMISSIONS — The caller does not have the required system permission
+    - INVALID_AUDIT_EVENT — One or more audit events failed validation (see errors[])
     - INVALID_BILLING_REDIRECT_URL — The Stripe checkout redirect URL is invalid
     - INVALID_CIDR — The provided CIDR notation is invalid
     - INVALID_DATE_RANGE — The date range (start/end) is invalid
+    - INVALID_IDEMPOTENCY_KEY — The Idempotency-Key header is malformed
     - INVALID_PASSWORD — The password does not meet complexity requirements
     - INVALID_RESOURCE_PATTERN — The resource permission pattern is invalid
     - INVALID_SCIM_CURSOR — The SCIM pagination cursor is invalid
@@ -34,27 +39,29 @@ info:
     - MCP_SERVER_NOT_FOUND — The requested MCP server does not exist
     - MCP_SESSION_NOT_FOUND — The MCP session is invalid or expired
     - MISSING_STRIPE_CUSTOMER — Billing action requires a Stripe customer (run setup first)
-    - OVERAGE_PAUSED — The account is paused due to usage exceeding tier limits
+    - OVERAGE_PAUSED_ERROR — Overage paused until consent or an upgrade (429, no Retry-After; body metadata). Older servers return 500
+    - PAYLOAD_TOO_LARGE — The request body exceeds the size limit
     - PAYMENT_GATEWAY_ERROR — A Stripe API call returned an error
     - PERMISSION_ID_TAKEN — A permission with this ID already exists
     - PERMISSION_NOT_FOUND — The requested permission does not exist
-    - QUOTA_EXCEEDED — The account has exceeded a billing tier quota
-    - RATE_LIMIT_EXCEEDED — Too many requests — wait and retry
+    - QUOTA_EXCEEDED_ERROR — The free-tier monthly quota is used up (429, no Retry-After; body tier, monthlyLimit, currentCount)
+    - RATE_LIMIT_EXCEEDED_ERROR — Too many requests — wait Retry-After seconds and retry
+    - RESERVED_AUDIT_EVENT_TYPE — Custom audit event types must use the app.* namespace
     - RESOURCE_TYPE_ID_TAKEN — A resource type with this ID already exists
     - RESOURCE_TYPE_NOT_FOUND — The requested resource type does not exist
     - ROLE_ALREADY_EXISTS — A role with this ID already exists
     - ROLE_CANNOT_MODIFY_INHERITED — Inherited roles cannot be modified directly
     - ROLE_NOT_FOUND — The requested role does not exist
-    - SCOPE_CASCADE_DELETION — Deleting this scope would orphan child scopes
-    - SCOPE_CLONE_ERROR — Cloning the scope failed (check permissions)
-    - SCOPE_ID_TAKEN — A scope with this ID already exists
-    - SCOPE_MOVE_ERROR — Moving the scope failed (check parent/child constraints)
-    - SCOPE_NOT_FOUND — The requested scope does not exist
     - SCIM_GROUP_ALREADY_EXISTS — A SCIM group with this externalId already exists
     - SCIM_GROUP_NOT_FOUND — The requested SCIM group does not exist
     - SCIM_TOKEN_NOT_FOUND — The SCIM bearer token is invalid or missing
     - SCIM_USER_ALREADY_EXISTS — A SCIM user with this externalId already exists
     - SCIM_USER_NOT_FOUND — The requested SCIM user does not exist
+    - SCOPE_CASCADE_DELETION — Deleting this scope would orphan child scopes
+    - SCOPE_CLONE_ERROR — Cloning the scope failed (check permissions)
+    - SCOPE_ID_TAKEN — A scope with this ID already exists
+    - SCOPE_MOVE_ERROR — Moving the scope failed (check parent/child constraints)
+    - SCOPE_NOT_FOUND — The requested scope does not exist
     - SELF_APPROVAL_NOT_ALLOWED — Self-approval is not permitted for this action
     - SOD_CONSTRAINT_ALREADY_EXISTS — A SoD constraint with this ID already exists
     - SOD_CONSTRAINT_NOT_FOUND — The requested SoD constraint does not exist
@@ -1501,9 +1508,32 @@ paths:
       summary: Bulk create permissions
       tags:
         - Permissions
+      requestBody:
+        required: true
+        description: A bare JSON array of 1–100 permissions (not wrapped in an object). Each item carries scopeId.
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                $ref: '#/components/schemas/CreatePermissionInput'
       responses:
         '201':
           description: Permissions created
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - count
+                properties:
+                  message:
+                    type: string
+                  count:
+                    type: integer
         '400':
           description: Validation error — malformed input or missing required field
           content:
@@ -2584,9 +2614,32 @@ paths:
       summary: Bulk create roles
       tags:
         - Roles
+      requestBody:
+        required: true
+        description: A bare JSON array of 1–100 roles (not wrapped in an object). Each item carries scopeId.
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                $ref: '#/components/schemas/CreateRoleInput'
       responses:
         '201':
           description: Roles created
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - count
+                properties:
+                  message:
+                    type: string
+                  count:
+                    type: integer
         '400':
           description: Validation error — malformed input or missing required field
           content:
@@ -7075,129 +7128,79 @@ paths:
                   - example
                 subjectRoleIds:
                   - example
-  /v1/audit/events:
+  /v1/audit:
     get:
       operationId: listAuditEvents
       summary: List audit events
+      description: >-
+        Lists audit events for one scope (exact scope; no roll-up of descendant scopes), newest first.
+        Filter by actor, resource, event type (exact, prefix or origin) and time. Customer-ingested
+        events have an `app.*` event type and `origin: customer`. Requires `audit:list`.
       tags:
         - Audit
-      responses:
-        '200':
-          description: Paginated list of audit events
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  id:
-                    type: string
-                  eventType:
-                    type: string
-                  timestamp:
-                    type: string
-                  actor:
-                    type: string
-                  scopeId:
-                    type: string
-                  resourceType:
-                    type: string
-                  resourceId:
-                    type: string
-                  targetSubjectId:
-                    type: string
-                  action:
-                    type: string
-                  result:
-                    type: string
-                  metadata:
-                    type: object
-                    additionalProperties:
-                      type: string
-                  ipAddress:
-                    type: string
-                  traceId:
-                    type: string
-                  userAgent:
-                    type: string
-                required:
-                  - id
-                  - eventType
-                  - timestamp
-                  - actor
-                  - scopeId
-                  - result
-                example:
-                  id: string
-                  eventType: string
-                  timestamp: string
-                  actor: string
-                  scopeId: string
-                  result: string
-        '400':
-          description: Validation error — malformed input or missing required field
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '401':
-          description: Unauthorized — missing or invalid credentials
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '402':
-          description: Payment required — billing tier upgrade needed
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '403':
-          description: Forbidden — insufficient permissions for this resource
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '404':
-          description: Not found — the requested resource does not exist
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '409':
-          description: Conflict — resource already exists or has conflicting state
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '410':
-          description: Gone — resource was permanently removed
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '422':
-          description: Unprocessable Entity — semantic validation failure
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '429':
-          description: Too many requests — rate limit exceeded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-        '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
       parameters:
+        - name: scopeId
+          in: query
+          required: false
+          description: Scope to list (defaults to the caller's scope)
+          schema:
+            type: string
+        - name: actorId
+          in: query
+          required: false
+          description: Only events by this actor (for customer events, the asserted actor if one was given)
+          schema:
+            type: string
+        - name: resourceType
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: resourceId
+          in: query
+          required: false
+          description: Used together with resourceType
+          schema:
+            type: string
+        - name: eventType
+          in: query
+          required: false
+          description: Exact event type, e.g. `app.document.published`
+          schema:
+            type: string
+            pattern: '^[a-z][a-z0-9_.-]{0,127}$'
+        - name: eventTypePrefix
+          in: query
+          required: false
+          description: Event-type prefix, e.g. `app.` or `app.document.`
+          schema:
+            type: string
+            pattern: '^[a-z][a-z0-9_.-]{0,127}$'
+        - name: origin
+          in: query
+          required: false
+          description: '`customer` = `app.*` events ingested by you; `system` = events written by WardenAuth'
+          schema:
+            type: string
+            enum:
+              - system
+              - customer
+        - name: startDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
         - name: limit
           in: query
           required: false
-          description: Maximum items per page
+          description: Maximum items per page (1–100)
           schema:
             type: number
         - name: nextToken
@@ -7206,6 +7209,272 @@ paths:
           description: Pagination cursor
           schema:
             type: string
+      responses:
+        '200':
+          description: Paginated list of audit events
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditEventItem'
+                  nextToken:
+                    type: string
+        '400':
+          description: Validation error — malformed query parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '401':
+          description: Unauthorized — missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '403':
+          description: Forbidden — no `audit:list` for this scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '429':
+          description: Too many requests — rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+  /v1/scope/{scopeId}/audit-events:
+    post:
+      operationId: ingestAuditEvent
+      summary: Ingest one application audit event
+      description: >-
+        Writes one of your own application events (`app.*` event type) into the audit log, through the
+        same pipeline as WardenAuth's own events: signed (v2), retained per your plan, queryable,
+        exportable and archived. Persistence is asynchronous (202); the response carries the final
+        event id. Requires `audit:write` (platform-admin or the audit-writer role, on a management
+        key). Each event costs 1 operation (flat); idempotent replays are free.
+      tags:
+        - Audit
+      parameters:
+        - name: scopeId
+          in: path
+          required: true
+          description: Scope the events are stored under (exactly this scope)
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomAuditEventInput'
+      responses:
+        '202':
+          description: Accepted — the event is queued
+          headers:
+            Idempotent-Replayed:
+              description: '`true` when this is the stored response of an earlier request with the same Idempotency-Key'
+              schema:
+                type: string
+                enum:
+                  - 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditIngestAccepted'
+        '400':
+          description: >-
+            Invalid request. Structural errors have no `code`; domain validation returns
+            `INVALID_AUDIT_EVENT`, a type outside `app.*` returns `RESERVED_AUDIT_EVENT_TYPE`, a malformed
+            Idempotency-Key returns `INVALID_IDEMPOTENCY_KEY`. `errors[].field` is indexed for bulk
+            requests (e.g. `events[3].metadata`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '401':
+          description: Unauthorized — missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '403':
+          description: >-
+            Forbidden — no `audit:write` at the caller's access scope, the scopeId is outside the
+            caller's hierarchy, or the IP allowlist denies the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '409':
+          description: '`IDEMPOTENCY_KEY_IN_USE` — a request with the same key is still in flight'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '413':
+          description: '`PAYLOAD_TOO_LARGE` — the body is larger than 1 MiB'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '422':
+          description: '`IDEMPOTENCY_KEY_REUSED` — the key was already used with a different body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '429':
+          description: >-
+            `RATE_LIMIT_EXCEEDED_ERROR` (per-IP, per-key or per-org events limit; `Retry-After` is set; safe to
+            retry), `QUOTA_EXCEEDED_ERROR` (the monthly operations quota is used up; each event counts as 1
+            operation; do not retry) or `OVERAGE_PAUSED_ERROR` (overage paused until consent; do not retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '503':
+          description: >-
+            `AUDIT_INGEST_UNAVAILABLE` — not every event could be queued. Some chunks may already have
+            been accepted and will be stored. Retry with the same Idempotency-Key: the retry rewrites the
+            same event ids instead of duplicating them. Without a key, delivery is at-least-once and a
+            retry can duplicate already-accepted events. `Retry-After: 1`.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+  /v1/scope/{scopeId}/audit-events/bulk:
+    post:
+      operationId: ingestAuditEventsBulk
+      summary: Ingest 1–100 application audit events
+      description: >-
+        All-or-nothing: if any event is invalid, nothing is stored and the 400 lists every problem with
+        its index. Max 100 events and 1 MiB per request. Same permission, metering and limits as the
+        single-event route.
+      tags:
+        - Audit
+      parameters:
+        - name: scopeId
+          in: path
+          required: true
+          description: Scope the events are stored under (exactly this scope)
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomAuditEventBulkInput'
+      responses:
+        '202':
+          description: Accepted — every event is queued
+          headers:
+            Idempotent-Replayed:
+              description: '`true` when this is the stored response of an earlier request with the same Idempotency-Key'
+              schema:
+                type: string
+                enum:
+                  - 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditIngestBulkAccepted'
+        '400':
+          description: >-
+            Invalid request. Structural errors have no `code`; domain validation returns
+            `INVALID_AUDIT_EVENT`, a type outside `app.*` returns `RESERVED_AUDIT_EVENT_TYPE`, a malformed
+            Idempotency-Key returns `INVALID_IDEMPOTENCY_KEY`. `errors[].field` is indexed for bulk
+            requests (e.g. `events[3].metadata`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '401':
+          description: Unauthorized — missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '403':
+          description: >-
+            Forbidden — no `audit:write` at the caller's access scope, the scopeId is outside the
+            caller's hierarchy, or the IP allowlist denies the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '409':
+          description: '`IDEMPOTENCY_KEY_IN_USE` — a request with the same key is still in flight'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '413':
+          description: '`PAYLOAD_TOO_LARGE` — the body is larger than 1 MiB'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '422':
+          description: '`IDEMPOTENCY_KEY_REUSED` — the key was already used with a different body'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '429':
+          description: >-
+            `RATE_LIMIT_EXCEEDED_ERROR` (per-IP, per-key or per-org events limit; `Retry-After` is set; safe to
+            retry), `QUOTA_EXCEEDED_ERROR` (the monthly operations quota is used up; each event counts as 1
+            operation; do not retry) or `OVERAGE_PAUSED_ERROR` (overage paused until consent; do not retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
+        '503':
+          description: >-
+            `AUDIT_INGEST_UNAVAILABLE` — not every event could be queued. Some chunks may already have
+            been accepted and will be stored. Retry with the same Idempotency-Key: the retry rewrites the
+            same event ids instead of duplicating them. Without a key, delivery is at-least-once and a
+            retry can duplicate already-accepted events. `Retry-After: 1`.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeApiError'
   /v1/audit/export:
     get:
       operationId: exportAuditLog
@@ -14541,6 +14810,8 @@ components:
           type: string
         userAgent:
           type: string
+        sessionId:
+          type: string
       required:
         - id
         - eventType
@@ -15449,6 +15720,257 @@ components:
         - created
         - skipped
         - errors
+    RuntimeApiError:
+      type: object
+      description: The error body the API returns at runtime
+      required:
+        - message
+        - requestId
+      properties:
+        message:
+          type: string
+        code:
+          type: string
+          description: Machine-readable error code, when there is one (e.g. RESERVED_AUDIT_EVENT_TYPE)
+        errors:
+          type: array
+          description: Field-level validation errors (400 only)
+          items:
+            type: object
+            required:
+              - field
+              - message
+            properties:
+              field:
+                type: string
+                example: events[3].metadata
+              message:
+                type: string
+        requestId:
+          type: string
+    CustomAuditEventInput:
+      type: object
+      description: Unknown fields are ignored (not stored, not rejected).
+      additionalProperties: true
+      required:
+        - eventType
+      properties:
+        eventType:
+          type: string
+          description: >-
+            `app.<entity>.<verb>[.…]`: 3–6 lowercase segments (a–z, 0–9, `_`, `-`; each starts with a
+            letter), at most 128 characters. Anything outside `app.` is reserved for system events.
+          pattern: '^app\.[a-z][a-z0-9_-]{0,47}(\.[a-z][a-z0-9_-]{0,47}){1,4}$'
+          example: app.document.published
+        result:
+          type: string
+          enum:
+            - success
+            - failure
+          default: success
+        action:
+          type: string
+          pattern: '^[a-z][a-z0-9_.-]{0,63}$'
+          example: publish
+        resourceType:
+          type: string
+          description: Required when resourceId is set
+          pattern: '^[a-z][a-z0-9_.-]{0,63}$'
+          example: document
+        resourceId:
+          type: string
+          description: 1–256 printable ASCII characters, no `#`. Required when resourceType is set.
+          example: doc_8f2c1
+        targetSubjectId:
+          type: string
+          description: >-
+            1–256 characters; no control characters, noncharacters (U+FFFE, U+FFFF) or lone surrogates
+            (`400 INVALID_AUDIT_EVENT`)
+        actor:
+          type: object
+          description: >-
+            Omit to record the authenticated principal as the actor. When given, the event is stored with
+            this actor and `actorAsserted: true`; the authenticated principal is always recorded in
+            `reportedBy`.
+          required:
+            - id
+          properties:
+            id:
+              type: string
+              description: >-
+                1–256 characters; no control characters, noncharacters (U+FFFE, U+FFFF) or lone surrogates;
+                `anonymous`, `scim`, `system` and `webhook` are reserved
+            type:
+              type: string
+              enum:
+                - user
+                - service
+                - system
+        occurredAt:
+          type: string
+          format: date-time
+          description: >-
+            Your clock. Must be within the last 7 days and at most 5 minutes ahead. The stored `timestamp`
+            is the server receive time; a retry with the same Idempotency-Key after a failure that may have
+            queued events keeps the first attempt's receive time (within the key's 24 h window).
+        metadata:
+          type: object
+          description: >-
+            JSON object, at most 8 KiB of canonical JSON, depth ≤ 6, ≤ 512 nodes, ≤ 128 keys per object,
+            arrays ≤ 100, strings ≤ 2 KiB, integers within ±(2^53−1). Values under sensitive keys
+            (password, secret, token, authorization, cookie, credential, api-key, private-key, session…)
+            are replaced with `[REDACTED]` and reported in `redactedKeys`. Keys must not be empty, and no
+            string or key may contain control characters other than tab/CR/LF, noncharacters (U+FFFE,
+            U+FFFF) or lone surrogates (`400 INVALID_AUDIT_EVENT`).
+          additionalProperties: true
+    CustomAuditEventBulkInput:
+      type: object
+      description: Unknown fields are ignored (not stored, not rejected).
+      additionalProperties: true
+      required:
+        - events
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CustomAuditEventInput'
+    AuditIngestAccepted:
+      type: object
+      required:
+        - id
+        - eventType
+        - scopeId
+        - receivedAt
+        - actor
+        - actorAsserted
+        - reportedBy
+        - redactedKeys
+      properties:
+        id:
+          type: string
+          description: Final event id (deterministic for a given Idempotency-Key)
+        eventType:
+          type: string
+        scopeId:
+          type: string
+        receivedAt:
+          type: string
+          format: date-time
+        actor:
+          type: string
+        actorAsserted:
+          type: boolean
+        reportedBy:
+          type: string
+        redactedKeys:
+          type: array
+          items:
+            type: string
+    AuditIngestBulkAccepted:
+      type: object
+      required:
+        - accepted
+        - receivedAt
+        - events
+      properties:
+        accepted:
+          type: integer
+        receivedAt:
+          type: string
+          format: date-time
+        events:
+          type: array
+          items:
+            type: object
+            required:
+              - index
+              - id
+              - eventType
+              - actorAsserted
+              - redactedKeys
+            properties:
+              index:
+                type: integer
+              id:
+                type: string
+              eventType:
+                type: string
+              actorAsserted:
+                type: boolean
+              redactedKeys:
+                type: array
+                items:
+                  type: string
+    AuditEventItem:
+      type: object
+      required:
+        - id
+        - eventType
+        - timestamp
+        - actor
+        - result
+        - origin
+        - actorAsserted
+      properties:
+        id:
+          type: string
+        eventType:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        actor:
+          type: string
+        scopeId:
+          type: string
+        resourceType:
+          type: string
+        resourceId:
+          type: string
+        targetSubjectId:
+          type: string
+        action:
+          type: string
+        result:
+          type: string
+          enum:
+            - success
+            - failure
+        metadata:
+          type: object
+          additionalProperties: true
+        ipAddress:
+          type: string
+        userAgent:
+          type: string
+        traceId:
+          type: string
+        sessionId:
+          type: string
+        origin:
+          type: string
+          enum:
+            - system
+            - customer
+          description: Derived from the event type (`app.*` = customer)
+        actorAsserted:
+          type: boolean
+          description: True when the actor was supplied by the reporter rather than authenticated
+        reportedBy:
+          type: string
+          description: The authenticated principal that reported a customer event
+        reportedByType:
+          type: string
+          enum:
+            - user
+            - api-key
+            - session-token
+        occurredAt:
+          type: string
+          format: date-time
+          description: The reporter's clock for a customer event (the server time is `timestamp`)
     ApiError:
       type: object
       description: Standard API error response body
@@ -15470,6 +15992,20 @@ components:
           type: string
           description: Name of the invalid field (present only for 400/422 validation errors)
           nullable: true
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >-
+        Makes the request safe to retry for 24 h. Scoped to (scopeId, authenticated principal). Same key
+        and body: the original response is replayed with `Idempotent-Replayed: true`. Same key, different
+        body: 422. Request still in flight: 409.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: '^[A-Za-z0-9_\-:.]+$'
   securitySchemes:
     ApiKeyAuth:
       type: apiKey

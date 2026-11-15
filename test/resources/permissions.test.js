@@ -204,13 +204,13 @@ test('delete calls DELETE /v1/scope/{scopeId}/permission/{permissionId}', async 
 
 // ── bulkCreate ──
 
-test('bulkCreate calls POST /v1/scope/{scopeId}/permission/bulk with permissions array', async () => {
+test('bulkCreate POSTs a bare array to /v1/scope/{scopeId}/permission/bulk and returns { message, count }', async () => {
   let capturedUrl, capturedInit
 
   globalThis.fetch = async (url, init) => {
     capturedUrl = url
     capturedInit = init
-    return mockResponse(200, {})
+    return mockResponse(201, { message: 'Permissions created successfully', count: 2 })
   }
 
   const httpClient = createClient()
@@ -225,11 +225,13 @@ test('bulkCreate calls POST /v1/scope/{scopeId}/permission/bulk with permissions
   assert.equal(capturedInit.method, 'POST')
 
   const parsedBody = JSON.parse(capturedInit.body)
-  assert.equal(parsedBody.permissions.length, 2)
-  assert.equal(parsedBody.permissions[0].id, 'docs:read')
-  assert.equal(parsedBody.permissions[0].scopeId, 'ws-1')
-  assert.equal(parsedBody.permissions[1].id, 'docs:write')
-  assert.equal(parsedBody.permissions[1].effect, 'allow')
+  assert.ok(Array.isArray(parsedBody), 'body must be a bare array')
+  assert.equal(parsedBody.length, 2)
+  assert.ok(parsedBody.every((item) => item.scopeId === 'ws-1'))
+  assert.equal(parsedBody[0].id, 'docs:read')
+  assert.equal(parsedBody[1].id, 'docs:write')
+  assert.equal(parsedBody[1].effect, 'allow')
+  assert.deepEqual(result, { message: 'Permissions created successfully', count: 2 })
 })
 
 // ── bulkDelete ──
@@ -326,4 +328,31 @@ test('error propagates from HttpClient through resource methods', async () => {
       return true
     }
   )
+})
+
+// R6: bulkCreate is not idempotent; only 429 rate limits are retried
+for (const status of [500, 502, 503, 504]) {
+  test(`R6: bulkCreate is not retried on ${status}`, async () => {
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls++
+      return mockResponse(status, { message: 'x' })
+    }
+    const permissions = new PermissionsResource(createClient())
+    await assert.rejects(() => permissions.bulkCreate('ws-1', [{ id: 'a', resource: 'r', action: 'a', effect: 'allow' }]), (e) => e.status === status)
+    assert.equal(calls, 1)
+  })
+}
+
+test('R6: bulkCreate is retried on a 429 rate limit', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return calls === 1 ? mockResponse(429, { code: 'RATE_LIMIT_EXCEEDED_ERROR' }) : mockResponse(201, { message: 'ok', count: 1 })
+  }
+  const client = createClient()
+  client.retryConfig = { maxRetries: 3, baseDelayMs: 0 }
+  const res = await new PermissionsResource(client).bulkCreate('ws-1', [{ id: 'a', resource: 'r', action: 'a', effect: 'allow' }])
+  assert.equal(res.count, 1)
+  assert.equal(calls, 2)
 })

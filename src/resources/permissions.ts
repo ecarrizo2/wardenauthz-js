@@ -1,5 +1,6 @@
-import { HttpClient } from '../http-client'
-import { PermissionItem, CreatePermissionInput, UpdatePermissionInput, PaginatedResult, ImportResult } from '../types'
+import { isRateLimited } from '../errors'
+import { HttpClient, RequestOptions } from '../http-client'
+import { PermissionItem, CreatePermissionInput, UpdatePermissionInput, PaginatedResult, ImportResult, BulkCreateResult } from '../types'
 
 export class PermissionsResource {
   constructor(private readonly client: HttpClient) {}
@@ -8,22 +9,32 @@ export class PermissionsResource {
     return this.client.post(`/v1/scope/${scopeId}/permission`, { ...input, scopeId })
   }
 
-  async bulkCreate(scopeId: string, inputs: Array<Omit<CreatePermissionInput, 'scopeId'>>): Promise<void> {
-    return this.client.post(`/v1/scope/${scopeId}/permission/bulk`, {
-      permissions: inputs.map((i) => ({ ...i, scopeId })),
-    })
+  /** Create 1–100 permissions in one request (not retried on 5xx: it is not idempotent). The API takes a bare array; `scopeId` is added to each item. */
+  async bulkCreate(
+    scopeId: string,
+    inputs: Array<Omit<CreatePermissionInput, 'scopeId'>>
+  ): Promise<BulkCreateResult> {
+    // Not idempotent (the server writes items without a transaction): only 429 rate limits are retried.
+    const res = await this.client.postWithMeta<BulkCreateResult>(
+      `/v1/scope/${scopeId}/permission/bulk`,
+      inputs.map((i) => ({ ...i, scopeId })),
+      undefined,
+      { shouldRetry: isRateLimited }
+    )
+    return res.body
   }
 
   async list(
     scopeId: string,
-    options?: { limit?: number; nextToken?: string }
+    options?: { limit?: number; nextToken?: string },
+    opts?: RequestOptions
   ): Promise<PaginatedResult<PermissionItem>> {
     const params = new URLSearchParams()
     if (options?.limit !== undefined) params.set('limit', String(options.limit))
     if (options?.nextToken) params.set('nextToken', options.nextToken)
     const query = params.toString()
 
-    return this.client.get(`/v1/scope/${scopeId}/permission${query ? `?${query}` : ''}`)
+    return this.client.get(`/v1/scope/${scopeId}/permission${query ? `?${query}` : ''}`, opts)
   }
 
   async getById(scopeId: string, permissionId: string): Promise<PermissionItem> {

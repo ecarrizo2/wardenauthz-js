@@ -50,6 +50,7 @@ export interface DashboardStats {
     apiKeys: number
     resourceTypes: number
   }
+  /** Access-check activity (granted + denied decisions). Not the billing meter. */
   usage: {
     checksToday: number
     grantedToday: number
@@ -65,7 +66,10 @@ export interface DashboardStats {
     monthlyLimit: number | null
     currentMonthCount: number
     percentUsed: number | null
+    /** @deprecated Use `includedOperations`; the billable unit was renamed to operations. */
     includedChecks: number
+    /** Operations included in the plan per month. Always filled by the SDK at runtime; optional in the type only so 0.2.x-typed objects still compile. */
+    includedOperations?: number
   }
   anomalyCounts?: {
     pending: number
@@ -111,6 +115,7 @@ export const DashboardStatsSchema = z.object({
       currentMonthCount: z.number(),
       percentUsed: z.number().nullable(),
       includedChecks: z.number(),
+      includedOperations: z.number().optional(),
     })
     .optional(),
   anomalyCounts: z
@@ -153,6 +158,7 @@ export const WorkspaceUsageItemSchema = z.object({
   checksThisMonth: z.number(),
 })
 
+/** Access-check activity per workspace (granted + denied decisions). Not the billing meter. */
 export interface WorkspaceUsage {
   items: WorkspaceUsageItem[]
   totalChecksToday: number

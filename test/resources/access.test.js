@@ -299,3 +299,201 @@ test('error propagates from HttpClient through resource methods', async () => {
     }
   )
 })
+
+// ── 0.3.0: timeouts and retries for access checks ──
+
+const { WardenAuthTimeoutError, WardenAuthRetryError } = require('../../dist/http-client.js')
+const { WardenAuthClient } = require('../../dist/client.js')
+
+const CHECK = { subjectId: 'u1', scopeId: 'ws-1', resource: 'documents', action: 'read' }
+
+function fastHttp(baseDelayMs = 0) {
+  return new HttpClient(BASE_URL, API_KEY, { retry: { baseDelayMs } })
+}
+
+test('hasAccess with timeoutMs against a hanging fetch throws WardenAuthTimeoutError, not retried', async () => {
+  let calls = 0
+  globalThis.fetch = () => {
+    calls++
+    return new Promise(() => {})
+  }
+  const access = new AccessResource(fastHttp())
+  await assert.rejects(() => access.hasAccess(CHECK, { timeoutMs: 20 }), WardenAuthTimeoutError)
+  assert.equal(calls, 1)
+})
+
+test('hasAccess retries: 0 on a 503 makes 1 call', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return mockResponse(503, {})
+  }
+  const access = new AccessResource(fastHttp())
+  await assert.rejects(() => access.hasAccess(CHECK, { retries: 0 }), WardenAuthRetryError)
+  assert.equal(calls, 1)
+})
+
+test('default access retries (1) make 2 calls on a 503', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return mockResponse(503, {})
+  }
+  const access = new AccessResource(fastHttp())
+  await assert.rejects(
+    () => access.hasAccessBulk([CHECK]),
+    (err) => err instanceof WardenAuthRetryError && err.attempts === 2
+  )
+  assert.equal(calls, 2)
+})
+
+test('client-level access.retries: 2 makes 3 calls; client timeoutMs/retries config builds', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return mockResponse(503, {})
+  }
+  const client = new WardenAuthClient({
+    apiUrl: BASE_URL,
+    apiKey: API_KEY,
+    timeoutMs: 10_000,
+    retries: 5,
+    retryBaseDelayMs: 0,
+    access: { retries: 2, timeoutMs: 1000 },
+  })
+  await assert.rejects(() => client.access.hasAccess(CHECK), WardenAuthRetryError)
+  assert.equal(calls, 3)
+
+  // Non-access calls use the client-level retries (5)
+  calls = 0
+  await assert.rejects(() => client.permissions.list('ws-1'), WardenAuthRetryError)
+  assert.equal(calls, 6)
+})
+
+test('client-level access.timeoutMs applies to access calls', async () => {
+  globalThis.fetch = () => new Promise(() => {})
+  const client = new WardenAuthClient({ apiUrl: BASE_URL, apiKey: API_KEY, access: { timeoutMs: 15 } })
+  await assert.rejects(
+    () => client.access.listRoles({ subjectId: 'u1', scopeId: 'ws-1' }),
+    (err) => err instanceof WardenAuthTimeoutError && err.timeoutMs === 15
+  )
+})
+
+test('access default timeout is 5 s', async () => {
+  const { DEFAULT_ACCESS_TIMEOUT_MS, DEFAULT_ACCESS_RETRIES } = require('../../dist/resources/access.js')
+  assert.equal(DEFAULT_ACCESS_TIMEOUT_MS, 5000)
+  assert.equal(DEFAULT_ACCESS_RETRIES, 1)
+})
+
+test('a caller signal abort on hasAccess still gives AbortError', async () => {
+  globalThis.fetch = (url, init) =>
+    new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+  const access = new AccessResource(fastHttp())
+  const controller = new AbortController()
+  const p = access.hasAccess(CHECK, { signal: controller.signal })
+  setTimeout(() => controller.abort(), 5)
+  await assert.rejects(p, (err) => err.name === 'AbortError')
+})
+
+test('every access method accepts opts and forwards them', async () => {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push(url)
+    return mockResponse(200, {})
+  }
+  const access = new AccessResource(fastHttp())
+  const opts = { timeoutMs: 1000, retries: 0 }
+  await access.hasAccess(CHECK, opts)
+  await access.hasAccessSelf({ resource: 'r', action: 'a' }, opts)
+  await access.hasAccessBulk([CHECK], opts)
+  await access.listPermissions({ subjectId: 'u1', scopeId: 'ws-1' }, opts)
+  await access.listRoles({ subjectId: 'u1', scopeId: 'ws-1' }, opts)
+  await access.simulate({}, opts)
+  await access.issueReceipt({}, opts)
+  await access.verifyReceipt({}, opts)
+  assert.equal(calls.length, 8)
+})
+
+// ── Review fixes (R2, R5) ──
+
+test('R2: client-level retries / timeoutMs flow into access.* when no access override is set', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return mockResponse(503, {})
+  }
+  const c1 = new WardenAuthClient({ apiUrl: BASE_URL, apiKey: API_KEY, retries: 0, retryBaseDelayMs: 0 })
+  await assert.rejects(() => c1.access.hasAccess(CHECK), WardenAuthRetryError)
+  assert.equal(calls, 1)
+
+  // timeoutMs: 0 (no timeout) applies to access calls too
+  globalThis.fetch = () => new Promise((r) => setTimeout(() => r(mockResponse(200, { allowed: true })), 40))
+  const c2 = new WardenAuthClient({ apiUrl: BASE_URL, apiKey: API_KEY, timeoutMs: 0 })
+  assert.deepEqual(await c2.access.hasAccess(CHECK, { retries: 0 }), { allowed: true })
+  // a client-level timeout applies too
+  const c3 = new WardenAuthClient({ apiUrl: BASE_URL, apiKey: API_KEY, timeoutMs: 15 })
+  await assert.rejects(() => c3.access.hasAccess(CHECK), (e) => e instanceof WardenAuthTimeoutError && e.timeoutMs === 15)
+})
+
+test('R2: precedence per-call > access config > client global > access defaults', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return mockResponse(503, {})
+  }
+  const client = new WardenAuthClient({
+    apiUrl: BASE_URL, apiKey: API_KEY, retries: 3, retryBaseDelayMs: 0, access: { retries: 2 },
+  })
+  await assert.rejects(() => client.access.hasAccess(CHECK))
+  assert.equal(calls, 3) // access config (2) beats client global (3)
+  calls = 0
+  await assert.rejects(() => client.access.hasAccess(CHECK, { retries: 0 }))
+  assert.equal(calls, 1) // per-call wins
+  calls = 0
+  const defaults = new WardenAuthClient({ apiUrl: BASE_URL, apiKey: API_KEY, retryBaseDelayMs: 0 })
+  await assert.rejects(() => defaults.access.hasAccess(CHECK))
+  assert.equal(calls, 2) // access default (1 retry)
+})
+
+test('R5: access calls give up at once when Retry-After exceeds the access delay cap', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return {
+      ...mockResponse(429, { code: 'RATE_LIMIT_EXCEEDED_ERROR' }),
+      headers: { get: (n) => (n.toLowerCase() === 'retry-after' ? '20' : null) },
+    }
+  }
+  const access = new AccessResource(fastHttp())
+  const started = Date.now()
+  await assert.rejects(
+    () => access.hasAccess(CHECK, { retries: 3 }),
+    (e) => e instanceof WardenAuthRetryError && e.status === 429 && e.attempts === 1
+  )
+  assert.equal(calls, 1)
+  assert.ok(Date.now() - started < 1000)
+})
+
+test('R5: access retries stop once the total retry wait budget would be exceeded', async () => {
+  const { ACCESS_MAX_TOTAL_RETRY_DELAY_MS } = require('../../dist/resources/access.js')
+  assert.equal(ACCESS_MAX_TOTAL_RETRY_DELAY_MS, 3000)
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return mockResponse(503, {})
+  }
+  // Deterministic jitter (0.5 → 75 % of each step). Base 1400 ms: 1st wait 1050 ms; the 2nd would be
+  // min(2100, 2000) = 2000 ms → 3050 ms > 3000 ms budget, so the call stops after 2 attempts (~1 s).
+  const realRandom = Math.random
+  Math.random = () => 0.5
+  try {
+    const access = new AccessResource(new HttpClient(BASE_URL, API_KEY, { retry: { baseDelayMs: 1400 } }))
+    await assert.rejects(
+      () => access.hasAccess(CHECK, { retries: 5 }),
+      (e) => e instanceof WardenAuthRetryError && e.attempts === 2
+    )
+  } finally {
+    Math.random = realRandom
+  }
+  assert.equal(calls, 2)
+})

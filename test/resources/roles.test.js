@@ -260,13 +260,13 @@ test('bulkDelete calls DELETE /v1/scope/{scopeId}/role/bulk with ids', async () 
 
 // ── bulkCreate ──
 
-test('bulkCreate calls POST /v1/scope/{scopeId}/role/bulk with roles array', async () => {
+test('bulkCreate POSTs a bare array to /v1/scope/{scopeId}/role/bulk and returns { message, count }', async () => {
   let capturedUrl, capturedInit
 
   globalThis.fetch = async (url, init) => {
     capturedUrl = url
     capturedInit = init
-    return mockResponse(200, {})
+    return mockResponse(201, { message: 'Roles created successfully', count: 2 })
   }
 
   const httpClient = createClient()
@@ -281,10 +281,12 @@ test('bulkCreate calls POST /v1/scope/{scopeId}/role/bulk with roles array', asy
   assert.equal(capturedInit.method, 'POST')
 
   const parsedBody = JSON.parse(capturedInit.body)
-  assert.equal(parsedBody.roles.length, 2)
-  assert.equal(parsedBody.roles[0].id, 'admin')
-  assert.equal(parsedBody.roles[0].scopeId, 'ws-1')
-  assert.equal(parsedBody.roles[1].id, 'viewer')
+  assert.ok(Array.isArray(parsedBody), 'body must be a bare array')
+  assert.equal(parsedBody.length, 2)
+  assert.ok(parsedBody.every((item) => item.scopeId === 'ws-1'))
+  assert.equal(parsedBody[0].id, 'admin')
+  assert.equal(parsedBody[1].id, 'viewer')
+  assert.deepEqual(result, { message: 'Roles created successfully', count: 2 })
 })
 
 // ── Error propagation ──
@@ -308,4 +310,17 @@ test('error propagates from HttpClient through resource methods', async () => {
       return true
     }
   )
+})
+
+// R6: bulkCreate is not idempotent; only 429 rate limits are retried
+test('R6: roles.bulkCreate is not retried on 500/502/504', async () => {
+  for (const status of [500, 502, 504]) {
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls++
+      return mockResponse(status, {})
+    }
+    await assert.rejects(() => new RolesResource(createClient()).bulkCreate('ws-1', [{ id: 'r', name: 'R', permissionIds: [] }]))
+    assert.equal(calls, 1, `status ${status}`)
+  }
 })

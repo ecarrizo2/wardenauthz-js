@@ -1,4 +1,4 @@
-import { HttpClient, RequestOptions, TokenProviderConfig } from './http-client'
+import { HttpClient, HttpClientOptions } from './http-client'
 import { ScopesResource } from './resources/scopes'
 import { PermissionsResource } from './resources/permissions'
 import { RolesResource } from './resources/roles'
@@ -7,6 +7,9 @@ import { ApiKeysResource } from './resources/api-keys'
 import { WebhooksResource } from './resources/webhooks'
 import { AccessResource } from './resources/access'
 import { AuditResource } from './resources/audit'
+import { AuditEventsResource } from './resources/audit-events'
+import { BillingResource } from './resources/billing'
+import { DashboardResource } from './resources/dashboard'
 import { SessionTokensResource } from './resources/session-tokens'
 import { SodConstraintsResource } from './resources/sod-constraints'
 import { TeamMembersResource } from './resources/team-members'
@@ -28,6 +31,10 @@ export class WardenAuthClient {
   readonly webhooks: WebhooksResource
   readonly access: AccessResource
   readonly audit: AuditResource
+  /** Application audit events (`app.*`). Server-side only; needs a management key with the `audit-writer` role. */
+  readonly auditEvents: AuditEventsResource
+  readonly billing: BillingResource
+  readonly dashboard: DashboardResource
   readonly sessionTokens: SessionTokensResource
   readonly sodConstraints: SodConstraintsResource
   readonly teamMembers: TeamMembersResource
@@ -40,10 +47,18 @@ export class WardenAuthClient {
   private readonly httpClient: HttpClient
 
   constructor(config: WardenAuthClientConfig) {
+    const httpOptions: HttpClientOptions = {
+      ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+      retry: {
+        ...(config.retries !== undefined ? { maxRetries: config.retries } : {}),
+        ...(config.retryBaseDelayMs !== undefined ? { baseDelayMs: config.retryBaseDelayMs } : {}),
+      },
+    }
+
     if (config.getToken) {
-      this.httpClient = new HttpClient(config.apiUrl, undefined, config.getToken, config.tokenCacheMs)
+      this.httpClient = new HttpClient(config.apiUrl, undefined, config.getToken, config.tokenCacheMs, httpOptions)
     } else if (config.apiKey) {
-      this.httpClient = new HttpClient(config.apiUrl, config.apiKey)
+      this.httpClient = new HttpClient(config.apiUrl, config.apiKey, httpOptions)
     } else {
       throw new Error('WardenAuthClient requires apiKey or getToken in config')
     }
@@ -54,8 +69,15 @@ export class WardenAuthClient {
     this.accessPolicies = new AccessPoliciesResource(this.httpClient)
     this.apiKeys = new ApiKeysResource(this.httpClient)
     this.webhooks = new WebhooksResource(this.httpClient)
-    this.access = new AccessResource(this.httpClient)
+    // Precedence: per-call > config.access > client-wide config > access defaults (5 s / 1 retry)
+    this.access = new AccessResource(this.httpClient, {
+      timeoutMs: config.access?.timeoutMs ?? config.timeoutMs,
+      retries: config.access?.retries ?? config.retries,
+    })
     this.audit = new AuditResource(this.httpClient)
+    this.auditEvents = new AuditEventsResource(this.httpClient)
+    this.billing = new BillingResource(this.httpClient)
+    this.dashboard = new DashboardResource(this.httpClient)
     this.sessionTokens = new SessionTokensResource(this.httpClient)
     this.sodConstraints = new SodConstraintsResource(this.httpClient)
     this.teamMembers = new TeamMembersResource(this.httpClient)

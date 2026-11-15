@@ -139,3 +139,14 @@ export const ImportResultSchema = z.object({
   skipped: z.number(),
   errors: z.array(z.string()),
 })
+
+/** Response of `permissions.bulkCreate` / `roles.bulkCreate` (`201 { message, count }`). */
+export interface BulkCreateResult {
+  message: string
+  count: number
+}
+
+export const BulkCreateResultSchema = z.object({
+  message: z.string(),
+  count: z.number(),
+})

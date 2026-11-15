@@ -6,6 +6,20 @@ export interface WardenAuthClientConfig {
   apiKey?: string
   getToken?: () => Promise<string>
   tokenCacheMs?: number
+  /** Per-attempt timeout for every call, in ms (covers fetch and body read). Default 30 000. `0` = no timeout. */
+  timeoutMs?: number
+  /** Max retries for every call (429 rate limit / 500 / 502 / 503 / 504). Default 3. */
+  retries?: number
+  /** Base delay for exponential backoff, in ms. Default 1000. */
+  retryBaseDelayMs?: number
+  /**
+   * Overrides for `client.access.*` (metered access checks). Precedence: per-call > `access` > client-wide
+   * `timeoutMs` / `retries` > access defaults (`timeoutMs: 5000`, `retries: 1`).
+   */
+  access?: {
+    timeoutMs?: number
+    retries?: number
+  }
 }
 
 export const WardenAuthClientConfigSchema = z.object({
@@ -13,6 +27,15 @@ export const WardenAuthClientConfigSchema = z.object({
   apiKey: z.string().optional(),
   getToken: z.function().optional(),
   tokenCacheMs: z.number().optional(),
+  timeoutMs: z.number().int().min(0).optional(),
+  retries: z.number().int().min(0).optional(),
+  retryBaseDelayMs: z.number().min(0).optional(),
+  access: z
+    .object({
+      timeoutMs: z.number().int().min(0).optional(),
+      retries: z.number().int().min(0).optional(),
+    })
+    .optional(),
 })
 
 export type AuthorizationManifestSerialization = 'json' | 'yaml'
